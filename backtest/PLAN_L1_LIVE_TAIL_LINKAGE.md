@@ -232,7 +232,7 @@ For departing leg B at as-of time c:
 | `pairing_prior` | carrier, flight_no, origin, weekday, inbound_flight_no, n_days, share, source (own\|bts), built_on |
 
 - Nightly parquet freeze of the same tables is kept indefinitely; BTS truth arrives 7–11 weeks later.
-- Raw retention change is needed (T0). Raw SFDPS is kept 35 days and raw TFMS 14 days until the extractor has back-filled, so parser bugs can be fixed by re-extracting.
+- Raw retention change is needed (T0). Raw SFDPS was planned at 35 days and raw TFMS at 14 days so parser bugs could be fixed by re-extracting; on 2026-12-07 the default retention was cut to SFDPS 14 d, TFMS 7 d, STDDS 7 d (disk budget ~8 GB), so re-extraction only reaches back that far.
 - **Privacy:**
   - `Blocklist` (swim/filters.py) is re-applied at extraction on callsign, reg and icao24.
   - Any message with `FDPS_BlockAtFAA`/`FDPS_Sensitive`/`blockAtFAA` = true is dropped.
