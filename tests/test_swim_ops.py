@@ -181,27 +181,28 @@ def test_retention_stdds_days_are_overridable(tmp_path):
 
 
 def test_retention_default_days_per_source_beat_the_days_argument(tmp_path):
-    """sfdps 35 d, tfms 14 d, stdds 14 d by default; the launchd job's --days 7 must not cut them short."""
-    assert retention.DEFAULT_SOURCE_DAYS == {"stdds": 14, "sfdps": 35, "tfms": 14}
+    """sfdps 14 d, tfms 7 d, stdds 7 d by default; a shorter --days must not cut them short."""
+    assert retention.DEFAULT_SOURCE_DAYS == {"stdds": 7, "sfdps": 14, "tfms": 7}
     today = date(2026, 11, 20)
+    days = ("2026-10-10", "2026-11-05", "2026-11-06", "2026-11-12", "2026-11-13", "2026-11-15", "2026-11-19")
     for src in ("sfdps", "tfms", "stdds", "other"):
-        for day in ("2026-10-10", "2026-10-14", "2026-10-15", "2026-10-25", "2026-11-05", "2026-11-06", "2026-11-19"):
+        for day in days:
             make_day(tmp_path, src, day)
     got = {}
-    for d, _ in retention.plan(tmp_path, 7, today):
+    for d, _ in retention.plan(tmp_path, 3, today):
         got.setdefault(d.parent.name, set()).add(d.name)
-    assert got["sfdps"] == {"2026-10-10", "2026-10-14", "2026-10-15"}  # cutoff 2026-10-16
-    assert got["tfms"] == got["stdds"] == {"2026-10-10", "2026-10-14", "2026-10-15", "2026-10-25", "2026-11-05"}  # cutoff 11-06
-    assert got["other"] == {"2026-10-10", "2026-10-14", "2026-10-15", "2026-10-25", "2026-11-05", "2026-11-06"}  # --days 7
+    assert got["sfdps"] == {"2026-10-10", "2026-11-05"}  # cutoff 2026-11-06
+    assert got["tfms"] == got["stdds"] == {"2026-10-10", "2026-11-05", "2026-11-06", "2026-11-12"}  # cutoff 11-13
+    assert got["other"] == {"2026-10-10", "2026-11-05", "2026-11-06", "2026-11-12", "2026-11-13", "2026-11-15"}  # --days 3
     assert "2026-11-19" not in {n for v in got.values() for n in v}  # the newest day is never deleted
 
 
-def test_retention_dry_run_lists_no_sfdps_day_newer_than_35_days(tmp_path):
+def test_retention_dry_run_lists_no_sfdps_day_newer_than_14_days(tmp_path):
     today = date(2026, 12, 31)
     for k in range(0, 60):
         make_day(tmp_path, "sfdps", (today - timedelta(days=k)).isoformat(), n=1)
     for d, _ in retention.plan(tmp_path, 7, today):
-        assert (today - date.fromisoformat(d.name)).days > 35
+        assert (today - date.fromisoformat(d.name)).days > 14
     assert retention.run(tmp_path, 7, True, 0, today=today) == 0
     assert len(list((tmp_path / "sfdps").iterdir())) == 60  # dry run deleted nothing
 

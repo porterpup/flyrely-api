@@ -136,10 +136,10 @@ def main():
     cmd = [str(py), str(REPO / "deploy" / "install_services.py"), "--mode", "agent",
            "--sources", "tfms,sfdps,stdds", "--python", str(py), "--log-dir", str(LOGS),
            # Per-source days live in swim/retention.py DEFAULT_SOURCE_DAYS and beat --days (7 only
-           # applies to unlisted sources): SFDPS 35 d (~0.2 GB/day), TFMS 14 d (~0.9 GB/day), STDDS 14 d
+           # applies to unlisted sources): SFDPS 14 d (~0.14 GB/day), TFMS 7 d (~0.5 GB/day), STDDS 7 d
            # (~0.3 GB/day after the receive-time filter drops position reports; 4.3 GB/day unfiltered).
-           # About 1.4 GB/day total; steady state ~7 + ~13 + ~4 = ~24 GB, ~27 GB peak with headroom.
-           # Sean approved a ~30 GB budget on 2026-11-07 (was 20 GB).
+           # Steady state ~2 + ~3.5 + ~2 = ~8 GB. Sean cut the approved budget from ~30 GB to ~8 GB on
+           # 2026-12-07 (Mac mini had ~12.9 GB free).
            "--retention-days", "7"]
     if dry:
         cmd.append("--dry-run")

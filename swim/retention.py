@@ -20,11 +20,13 @@ from swim.archive import EXTS
 log = logging.getLogger("swim.retention")
 DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # Per-source days. These take precedence over --days (which only applies to sources not listed), so the
-# launchd job's "--days 7" cannot cut SFDPS short. SFDPS 35 d / TFMS 14 d keep raw data until the linkage
-# extractor has back-filled it. STDDS is 14 d because the receive-time filter drops asdexMsg position
-# reports (about 90% of bytes); it was 1 d while archived unfiltered (4.3 GB/day). Disk estimate:
-# deploy/macmini/install_macmini.py. Override with --source-days stdds=N.
-DEFAULT_SOURCE_DAYS = {"stdds": 14, "sfdps": 35, "tfms": 14}
+# launchd job's "--days 7" cannot cut SFDPS short. The Mac mini disk had ~12.9 GB free on 2026-12-07, so the
+# owner cut the budget from ~30 GB to ~8 GB: sfdps ~0.14 GB/day x 14, tfms ~0.5 GB/day x 7, stdds ~0.3 GB/day x 7.
+# Note the linkage extractor only tails the 2 most recent UTC days, and --backfill re-reads a day only while its
+# raw files still exist. STDDS is small because the receive-time filter drops asdexMsg position reports (about
+# 90% of bytes); it was 1 d while archived unfiltered (4.3 GB/day). Disk estimate: deploy/macmini/install_macmini.py.
+# Override with --source-days stdds=N.
+DEFAULT_SOURCE_DAYS = {"stdds": 7, "sfdps": 14, "tfms": 7}
 
 
 def day_dirs(source_dir: Path) -> list:
@@ -106,7 +108,7 @@ def main(argv=None) -> int:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--min-free-gb", type=float, default=10.0)
     ap.add_argument("--source-days", action="append", default=[], metavar="SRC=N",
-                    help="keep N days for one source instead of --days (defaults: stdds, sfdps=35, tfms=14; these beat --days); repeatable")
+                    help="keep N days for one source instead of --days (defaults: stdds=7, sfdps=14, tfms=7; these beat --days); repeatable")
     ap.add_argument("--alert", action="store_true", help="send an alert if disk space is low")
     args = ap.parse_args(argv)
     try:
