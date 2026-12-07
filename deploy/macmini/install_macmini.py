@@ -3,7 +3,8 @@
 L1 linkage extractor (com.flyrely.linkage.extract).
 No sudo. Idempotent: it writes the plists and (re)loads them. The copilot watcher is NOT installed.
 
-  python deploy/macmini/install_macmini.py [--dry-run] [--uninstall] [--only schedule-refresh]
+  python deploy/macmini/install_macmini.py [--dry-run] [--uninstall] [--only schedule-refresh|linkage]
+`--only linkage` installs (or, with --uninstall, removes) just the extractor agent; no other service is touched.
 Redeploy after a code change: see HANDOFF.md ("Hosting: Mac mini").
 """
 import os
@@ -96,6 +97,18 @@ def main():
                 (LA / f"{REFRESH}.plist").unlink(missing_ok=True)
         else:
             install_schedule_refresh(dry)
+        return
+    if "--only" in sys.argv and sys.argv[sys.argv.index("--only") + 1:][:1] == ["linkage"]:
+        label = LINKAGE[0]
+        if un:
+            sh(["launchctl", "bootout", f"{DOM}/{label}"], dry, ignore=True)
+            print("removing", LA / f"{label}.plist")
+            if not dry:
+                (LA / f"{label}.plist").unlink(missing_ok=True)
+        else:
+            if not dry:
+                LOGS.mkdir(parents=True, exist_ok=True)
+            install_linkage(REPO / "venv" / "bin" / "python", dry)
         return
     if un:
         for label in list(SERVICES) + SWIM + LINKAGE:

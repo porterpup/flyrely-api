@@ -371,3 +371,194 @@ def test_launchd_template_renders_and_keeps_alive():
     d = plistlib.loads(text.encode())
     assert d["RunAtLoad"] is True and d["KeepAlive"] is True and d["Label"] == "com.flyrely.linkage.extract"
     assert d["ProgramArguments"][1:3] == ["-m", "linkage.extract"]
+
+
+# ------------------------------------------------------------------ slowdown fix: indexes, chunking, catch-up
+import os
+import sys
+from pathlib import Path
+
+D1 = datetime(2026, 11, 7, 14, 5, tzinfo=timezone.utc)
+D3 = datetime(2026, 11, 9, 20, 0, tzinfo=timezone.utc)
+
+
+def _line(i):
+    return (json.dumps(rec(T0, tfms_msg(tfms(acid=f"AAL{100 + i}")))) + "\n").encode()
+
+
+def _put(root, src, ts, idxs, run="r1"):
+    w = archive.ArchiveWriter(root / src, src, run, "zstd")
+    w.write_batch([(ts, _line(i)) for i in idxs])
+    return w
+
+
+def _age(root):
+    for p in Path(root).rglob("*.zst"):
+        os.utime(p, (0, 0))
+
+
+def _progress(st):
+    return {Path(r[0]).name: (r[1], r[2]) for r in st.db.execute("SELECT path, lines_done, done FROM ingest_progress")}
+
+
+def test_leg_id_statements_use_indexes(tmp_path):
+    st = Store(tmp_path / "s.sqlite")
+    stmts = [
+        "UPDATE surface_events SET leg_id=? WHERE leg_id=?", "UPDATE sfdps_gufis SET leg_id=? WHERE leg_id=?",
+        "SELECT * FROM leg_aircraft WHERE leg_id=?", "DELETE FROM leg_aircraft WHERE leg_id=?",
+        "DELETE FROM surface_events WHERE leg_id=?", "DELETE FROM sfdps_gufis WHERE leg_id=?",
+        "DELETE FROM link_snapshots WHERE leg_id=?", "SELECT gufi FROM sfdps_gufis WHERE leg_id=?",
+    ]
+    for s in stmts:
+        args = (1, 2) if s.count("?") == 2 else (1,)
+        plan = " | ".join(r[3] for r in st.db.execute("EXPLAIN QUERY PLAN " + s, args))
+        assert "SCAN" not in plan, (s, plan)
+    st.close()
+
+
+def test_old_schema_db_is_migrated(tmp_path):
+    p = tmp_path / "old.sqlite"
+    db = sqlite3.connect(p)
+    db.execute("CREATE TABLE ingest_progress (path TEXT PRIMARY KEY, lines_done INTEGER)")
+    db.execute("INSERT INTO ingest_progress VALUES ('a', 5)")
+    db.commit(); db.close()
+    st = Store(p)
+    assert [tuple(r) for r in st.db.execute("SELECT path, lines_done, done FROM ingest_progress")] == [("a", 5, 0)]
+    names = {r[1] for r in st.db.execute("SELECT * FROM sqlite_master WHERE type='index'")}
+    assert {"surface_events_leg", "sfdps_gufis_leg", "link_snapshots_leg"} <= names
+    st.close()
+    Store(p).close()   # idempotent
+
+
+def test_est_replay_cannot_roll_back(tmp_path):
+    st = Store(tmp_path / "s.sqlite")
+    kw = dict(callsign="AAL1", carrier="AAL", flight_no="1", origin="DFW", dest="ORD")
+    st.upsert_leg("L", "2026-11-07T14:00:00.000Z", est={"off": "2026-11-08T14:10:00Z"}, **kw)
+    st.upsert_leg("L", "2026-11-07T15:00:00.000Z", est={"off": "2026-11-08T14:40:00Z"}, **kw)
+    st.upsert_leg("L", "2026-11-07T14:00:00.000Z", est={"off": "2026-11-08T14:10:00Z"}, **kw)   # replay
+    r = st.get_leg("L")
+    assert r["est_off_utc"] == "2026-11-08T14:40:00Z" and r["est_recv"] == "2026-11-07T15:00:00.000Z"
+    st.close()
+
+
+def test_chunk_commit_is_atomic_with_progress(tmp_path):
+    root = tmp_path / "swim"
+    w = _put(root, "tfms", D1, range(10)); w.close()
+    day = "2026-11-07"
+    st = Store(tmp_path / "live.sqlite")
+    e = Extractor(st)
+    Runner.COMMIT_EVERY = 3
+    try:
+        runner = Runner(st, e, root)
+        orig, seen = e.process_line, []
+
+        def boom(src, line):
+            seen.append(1)
+            if len(seen) == 8:
+                raise sqlite3.OperationalError("disk I/O error")
+            return orig(src, line)
+        e.process_line = boom
+        with pytest.raises(sqlite3.OperationalError):
+            runner.poll([day])
+        st.db.execute("ROLLBACK")
+        runner.reset()
+        assert list(runner.progress.values()) == [6]
+        assert st.counts()["legs"] == 6
+        e.process_line = orig
+        assert runner.poll([day]) == 4
+        ref = Store(tmp_path / "ref.sqlite")
+        Runner(ref, Extractor(ref), root).poll([day])
+        assert st.counts() == ref.counts() and st.counts()["legs"] == 10
+        ref.close()
+    finally:
+        Runner.COMMIT_EVERY = 10_000
+    st.close()
+
+
+def test_day_rollover_finishes_old_file_then_marks_done(tmp_path):
+    root = tmp_path / "swim"
+    st = Store(tmp_path / "live.sqlite")
+    runner = Runner(st, Extractor(st), root)
+    w = _put(root, "tfms", D1, range(3))
+    assert runner.poll(now=D1) == 3
+    w.write_batch([(D1, _line(i)) for i in range(3, 7)])
+    assert runner.poll(now=D3) == 4                       # D1 is outside the 2 recent days but still followed
+    assert st.counts()["legs"] == 7
+    assert list(_progress(st).values()) == [(7, 0)] and len(runner.tails) == 1   # file is fresh: not done yet
+    _age(root)
+    assert runner.poll(now=D3) == 0
+    assert list(_progress(st).values()) == [(7, 1)] and runner.tails == {}
+    w.close()
+    st.close()
+
+
+def test_done_files_are_never_reopened(tmp_path, monkeypatch):
+    root = tmp_path / "swim"
+    w = _put(root, "tfms", D1, range(2)); w.close()
+    _age(root)
+    st = Store(tmp_path / "live.sqlite")
+    Runner(st, Extractor(st), root).poll(now=D3)
+    assert list(_progress(st).values()) == [(2, 1)]
+    runner = Runner(st, Extractor(st), root)
+
+    def fail(*a, **k):
+        raise AssertionError("done file reopened")
+    monkeypatch.setattr(FileTail, "__init__", fail)
+    assert runner.poll(now=D3) == 0
+    st.close()
+
+
+def test_startup_resume_processes_only_the_remainder(tmp_path):
+    root = tmp_path / "swim"
+    w = _put(root, "tfms", D1, range(5)); w.close()
+    st = Store(tmp_path / "live.sqlite")
+    st.db.execute("INSERT INTO ingest_progress(path, lines_done) VALUES (?, 3)",
+                  (str(next((root / "tfms").glob("*/*.zst"))),))           # legacy done=0 row
+    r = Runner(st, Extractor(st), root)
+    assert r.poll(now=D3) == 2
+    assert list(_progress(st).values()) == [(5, 0)]     # fresh mtime: still open
+    _age(root)
+    assert r.poll(now=D3) == 0
+    assert list(_progress(st).values()) == [(5, 1)]
+    st.close()
+
+
+def test_catchup_from_reads_older_day_else_reported(tmp_path):
+    root = tmp_path / "swim"
+    old = datetime(2026, 11, 2, 10, 5, tzinfo=timezone.utc)
+    w = _put(root, "tfms", old, range(4)); w.close()
+    _age(root)
+    st = Store(tmp_path / "live.sqlite")
+    r = Runner(st, Extractor(st), root)
+    assert r.poll(now=D3) == 0
+    assert r.last_status["unfinished_outside_window"] == 1 and st.counts()["legs"] == 0
+    r2 = Runner(st, Extractor(st), root, catchup_from="2026-11-01")
+    assert r2.poll(now=D3) == 4
+    assert r2.last_status["unfinished_outside_window"] == 0 and st.counts()["legs"] == 4
+    assert list(_progress(st).values()) == [(4, 1)]
+    st.close()
+
+
+def test_launchd_template_is_standard_priority():
+    import plistlib
+    text = (Path(__file__).resolve().parent.parent / "deploy" / "templates" / "launchd-linkage.plist.tmpl").read_text()
+    for k in ("LABEL", "PYTHON", "REPO", "ENV_FILE", "LOG_DIR"):
+        text = text.replace(f"__{k}__", "x")
+    d = plistlib.loads(text.encode())
+    assert d["ProcessType"] == "Standard" and d["Nice"] <= 5
+
+
+def test_install_only_linkage_dry_run_makes_no_launchctl_calls(monkeypatch, capsys):
+    import importlib.util
+    path = Path(__file__).resolve().parent.parent / "deploy" / "macmini" / "install_macmini.py"
+    spec = importlib.util.spec_from_file_location("install_macmini_t", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def no_run(*a, **k):
+        raise AssertionError("subprocess called in dry-run")
+    monkeypatch.setattr(mod.subprocess, "run", no_run)
+    monkeypatch.setattr(sys, "argv", ["x", "--only", "linkage", "--dry-run"])
+    mod.main()
+    out = capsys.readouterr().out
+    assert "com.flyrely.linkage.extract.plist" in out and "launchctl" not in out and "com.flyrely.api" not in out
