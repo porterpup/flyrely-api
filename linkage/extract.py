@@ -3,6 +3,7 @@
   python -m linkage.extract                      # live: poll every 60 s (launchd com.flyrely.linkage.extract)
   python -m linkage.extract --backfill 2026-11-07   # re-extract one UTC day from the archive, then exit
   python -m linkage.extract --once               # one poll, then exit
+  python -m linkage.extract --catchup-from 2026-11-30 --once   # also finish unread files back to that day
 
 Input: data/swim/<src>/<YYYY-MM-DD>/<src>_<YYYYmmddTHH>_<run>.jsonl.zst, one JSON record per line
 ({"recv", "props", "body"}); `recv` is the archived receive time and is the as-of time of every fact.
@@ -10,6 +11,10 @@ Tailing: each file keeps a streaming zstd decompressor and a byte offset; new by
 (the consumer flushes to a decodable block boundary after every batch, see swim/archive.py). If the decoder
 ever errors, the file is re-read from the start and records already processed (counted in `ingest_progress`)
 are skipped. All writes are idempotent upserts, so a restart or an overlap is harmless.
+Catch-up: every poll covers the last --catchup-days UTC days (default 4, or --days if larger; --catchup-from
+lowers the floor). A file is marked done (ingest_progress.done=1) only once it is fully read, its hour ended
+more than 15 min ago and it has not been written for 15 min; done files are never reopened. A poll commits
+every COMMIT_EVERY lines together with the file's line count, so a crash loses at most one chunk.
 Privacy: LADD (swim.filters.Blocklist: callsign, registration, icao24) and FDPS_BlockAtFAA / FDPS_Sensitive /
 blockAtFAA drops are applied before anything is stored; the leg and all its facts are removed.
 Logs and status files contain counts only, never registrations or icao24 values.
@@ -436,6 +441,14 @@ class FileTail:
                 self.skip = self.lines_done = n
                 yield line
 
+    def at_end(self) -> bool:
+        """True when everything currently in the file has been handed out (no unread bytes, no partial line)."""
+        try:
+            size = self.path.stat().st_size
+        except OSError:
+            return False
+        return self.offset >= size and (self.reread or not self.buf)
+
     def _count(self, raw_lines):
         for ln in raw_lines:
             if self.skip:
@@ -458,53 +471,137 @@ def hour_files(root: Path, source: str, days):
     return sorted(out, key=lambda p: (p.parent.name, p.name))
 
 
+HOUR_RE = re.compile(r"_(\d{8}T\d{2})_")
+SETTLE = timedelta(minutes=15)
+
+
+def hour_end(path: Path):
+    """End of the UTC hour a file belongs to (from `<src>_<YYYYmmddTHH>_<run>`), or None."""
+    m = HOUR_RE.search(path.name)
+    if not m:
+        return None
+    return datetime.strptime(m.group(1), "%Y%m%dT%H").replace(tzinfo=timezone.utc) + timedelta(hours=1)
+
+
 class Runner:
-    def __init__(self, store: Store, ex: Extractor, root: Path = DATA_SWIM, status_path: Path = None):
+    COMMIT_EVERY = 10_000
+
+    def __init__(self, store: Store, ex: Extractor, root: Path = DATA_SWIM, status_path: Path = None,
+                 catchup_days: int = 4, catchup_from: str = None):
         self.store, self.ex, self.root, self.status_path = store, ex, Path(root), status_path
+        self.catchup_days, self.catchup_from = catchup_days, catchup_from
+        self.last_status, self._warned = {}, set()
         self.reset()
 
     def reset(self):
         """Drop in-memory tails; they restart from the persisted line counts (after a failed poll)."""
         self.tails = {}
         self.store._gufi_cache.clear()
-        self.progress = {r[0]: r[1] for r in self.store.db.execute("SELECT path, lines_done FROM ingest_progress")}
+        rows = self.store.db.execute("SELECT path, lines_done, done FROM ingest_progress").fetchall()
+        self.progress = {r[0]: r[1] for r in rows}
+        self.done = {r[0] for r in rows if r[2]}
 
     @staticmethod
     def recent_days(n=2, now=None):
         now = now or datetime.now(timezone.utc)
         return [(now - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(n - 1, -1, -1)]
 
-    def poll(self, days=None):
-        days = days or self.recent_days()
+    def window_days(self, now):
+        today = now.date()
+        start = today - timedelta(days=max(1, self.catchup_days) - 1)
+        if self.catchup_from:
+            start = min(start, datetime.strptime(self.catchup_from, "%Y-%m-%d").date())
+        return [(start + timedelta(days=i)).strftime("%Y-%m-%d") for i in range((today - start).days + 1)]
+
+    def _save(self, key, lines_done, done=0):
+        self.store.db.execute(
+            "INSERT INTO ingest_progress(path, lines_done, done) VALUES (?,?,?) "
+            "ON CONFLICT(path) DO UPDATE SET lines_done=excluded.lines_done, done=excluded.done",
+            (key, lines_done, done))
+        self.progress[key] = lines_done
+
+    def _settled(self, p: Path, now) -> bool:
+        """True once nothing more will be appended: hour over and file idle, both for > 15 min."""
+        end = hour_end(p)
+        if end is not None and now - end < SETTLE:
+            return False
+        try:
+            mtime = datetime.fromtimestamp(p.stat().st_mtime, timezone.utc)
+        except OSError:
+            return False
+        return now - mtime >= SETTLE
+
+    def _unfinished_outside(self, days):
+        """Archive files on days older than the window that are not marked done (filenames only in logs)."""
+        n, first = 0, days[0]
+        for src in SOURCES:
+            base = self.root / src
+            if not base.is_dir():
+                continue
+            for d in base.iterdir():
+                if not d.is_dir() or d.name >= first:
+                    continue
+                for ext in archive.EXTS:
+                    for p in d.glob(f"*{ext}"):
+                        if str(p) in self.done:
+                            continue
+                        n += 1
+                        if str(p) not in self._warned:
+                            self._warned.add(str(p))
+                            log.warning("unfinished file outside the catch-up window: %s/%s", d.name, p.name)
+        return n
+
+    def poll(self, days=None, now=None):
+        now = now or datetime.now(timezone.utc)
+        live = days is None
+        win = self.window_days(now) if live else list(days)
         self.ex.check_blocklist_change()
-        n = 0
+        n = since = 0
         self.store.begin()
         for src in SOURCES:
-            for p in hour_files(self.root, src, days):
+            for p in hour_files(self.root, src, win):
                 key = str(p)
+                if key in self.done:
+                    continue
                 t = self.tails.get(key)
                 if t is None:
                     t = self.tails[key] = FileTail(p, skip_lines=self.progress.get(key, 0))
                 for line in t.poll():
                     self.ex.process_line(src, line)
                     n += 1
-                self.store.db.execute("INSERT INTO ingest_progress(path, lines_done) VALUES (?,?) "
-                                      "ON CONFLICT(path) DO UPDATE SET lines_done=excluded.lines_done",
-                                      (key, t.lines_done))
+                    since += 1
+                    if since >= self.COMMIT_EVERY:
+                        # lines_done already counts this line, so progress and facts commit together
+                        self._save(key, t.lines_done)
+                        self.store.commit()
+                        self.store.begin()
+                        since = 0
+                finished = live and t.at_end() and self._settled(p, now)
+                if finished or t.lines_done != self.progress.get(key):
+                    self._save(key, t.lines_done, 1 if finished else 0)
+                    self.store.commit()
+                    self.store.begin()
+                    since = 0
+                if finished:
+                    self.done.add(key)
+                    del self.tails[key]
         self.store.commit()
-        # forget tails of days that rolled out of the window
-        for k in [k for k in self.tails if Path(k).parent.name not in days]:
-            del self.tails[k]
-        self.write_status(n)
+        if not live:
+            # explicit day list: forget tails of days outside it
+            for k in [k for k in self.tails if Path(k).parent.name not in win]:
+                del self.tails[k]
+        extra = {"unfinished_outside_window": self._unfinished_outside(win)} if live else {}
+        self.write_status(n, extra)
         return n
 
-    def write_status(self, n_lines):
+    def write_status(self, n_lines, extra=None):
         now = datetime.now(timezone.utc)
         lag = {}
         for src, rv in self.ex.max_recv.items():
             lag[src] = round((now - parse_ts(rv)).total_seconds(), 1)
         st = {"updated": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "lines_last_poll": n_lines,
-              "store_lag_s": lag, "counts": self.store.counts(), "extractor": dict(self.ex.counts)}
+              "store_lag_s": lag, "counts": self.store.counts(), "extractor": dict(self.ex.counts), **(extra or {})}
+        self.last_status = st
         self.store.set_meta("status", json.dumps(st))
         if self.status_path:
             tmp = Path(str(self.status_path) + ".tmp")
@@ -537,7 +634,12 @@ def main(argv=None):
     ap.add_argument("--db", type=Path, default=DEFAULT_DB)
     ap.add_argument("--data-root", type=Path, default=DATA_SWIM)
     ap.add_argument("--blocklist", type=Path, default=None, help="default: SWIM_BLOCKLIST_FILE or data/ladd_blocklist.txt")
-    ap.add_argument("--days", type=int, default=2, help="live mode: how many recent UTC days of files to follow")
+    ap.add_argument("--days", type=int, default=2, help="live mode: minimum number of recent UTC days to follow "
+                    "(alias; the window is max(--days, --catchup-days))")
+    ap.add_argument("--catchup-days", type=int, default=4,
+                    help="live mode: files of the last N UTC days are read to completion before being marked done")
+    ap.add_argument("--catchup-from", metavar="YYYY-MM-DD", default=None,
+                    help="live mode: lower the window floor to this day for this process (recovery)")
     ap.add_argument("--log-file", type=Path, default=None)
     a = ap.parse_args(argv)
     handlers = None
@@ -554,13 +656,14 @@ def main(argv=None):
         print(json.dumps({"backfill": a.backfill, "seconds": round(time.time() - t0, 1), **c,
                           "extractor": dict(ex.counts)}))
         return 0
-    runner = Runner(store, ex, a.data_root, a.db.parent / "status.json")
+    runner = Runner(store, ex, a.data_root, a.db.parent / "status.json",
+                    catchup_days=max(a.catchup_days, a.days), catchup_from=a.catchup_from)
     log.info("linkage extractor started; db=%s", a.db)
     while True:
         t0 = time.time()
         try:
-            n = runner.poll(Runner.recent_days(a.days))
-            log.info("poll: %d lines in %.1fs; %s", n, time.time() - t0, json.dumps(store.counts()))
+            n = runner.poll()
+            log.info("poll: %d lines in %.1fs; %s", n, time.time() - t0, json.dumps(runner.last_status["counts"]))
         except Exception:
             log.exception("poll failed")
             if store.db.in_transaction:

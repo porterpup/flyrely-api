@@ -5,11 +5,15 @@ reader can restrict itself to facts with first_recv <= as_of. Writers use MIN fo
 a file (restart, back-fill) can never move a fact later. Registrations and icao24 values are stored here and
 nowhere else; nothing in this module logs them.
 """
+import logging
 import sqlite3
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from linkage.carriers import is_us_normalised
+
+log = logging.getLogger("linkage")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS legs (
@@ -30,7 +34,7 @@ CREATE TABLE IF NOT EXISTS surface_events (
   PRIMARY KEY (airport, callsign, event, event_time));
 CREATE TABLE IF NOT EXISTS sfdps_gufis (gufi TEXT PRIMARY KEY, leg_id TEXT, first_recv TEXT);
 CREATE TABLE IF NOT EXISTS blocked_legs (leg_id TEXT PRIMARY KEY, reason TEXT);
-CREATE TABLE IF NOT EXISTS ingest_progress (path TEXT PRIMARY KEY, lines_done INTEGER);
+CREATE TABLE IF NOT EXISTS ingest_progress (path TEXT PRIMARY KEY, lines_done INTEGER, done INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 -- created empty here; filled by the engine / snapshotter (task T5)
 CREATE TABLE IF NOT EXISTS link_snapshots (
@@ -39,6 +43,13 @@ CREATE TABLE IF NOT EXISTS link_snapshots (
 CREATE TABLE IF NOT EXISTS pairing_prior (
   carrier TEXT, flight_no TEXT, origin TEXT, weekday INTEGER, inbound_flight_no TEXT, n_days INTEGER, share REAL,
   source TEXT, built_on TEXT);
+"""
+
+# leg_id lookups (merge / delete / block) must never scan the big tables
+INDEXES = """
+CREATE INDEX IF NOT EXISTS surface_events_leg ON surface_events(leg_id);
+CREATE INDEX IF NOT EXISTS sfdps_gufis_leg ON sfdps_gufis(leg_id);
+CREATE INDEX IF NOT EXISTS link_snapshots_leg ON link_snapshots(leg_id);
 """
 
 ACTUALS = ("out", "off", "on", "in")
@@ -76,7 +87,14 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
+        self.db.execute("PRAGMA journal_size_limit=67108864")
         self.db.executescript(SCHEMA)
+        if "done" not in {r[1] for r in self.db.execute("PRAGMA table_info(ingest_progress)")}:
+            self.db.execute("ALTER TABLE ingest_progress ADD COLUMN done INTEGER NOT NULL DEFAULT 0")
+        t0 = time.time()
+        log.info("ensuring indexes")
+        self.db.executescript(INDEXES)
+        log.info("indexes ready in %.1fs", time.time() - t0)
         self._gufi_cache: dict = {}
 
     # ------------------------------------------------------------ transactions
@@ -130,10 +148,11 @@ class Store:
                 sets[f"{a}_utc"], sets[f"{a}_recv"] = v, recv
             elif cur == v and recv < cur_recv:
                 sets[f"{a}_recv"] = recv
-        for a, v in (est or {}).items():
-            if v:
-                sets[f"est_{a}_utc"] = v
-                sets["est_recv"] = recv
+        if recv >= (r["est_recv"] or ""):   # latest estimate wins; a replayed older message cannot roll it back
+            for a, v in (est or {}).items():
+                if v:
+                    sets[f"est_{a}_utc"] = v
+                    sets["est_recv"] = recv
         if cancelled is not None:
             flag, gufi = cancelled
             if flag and (not r["cancelled"] or (r["cancelled_recv"] or "") > recv):
