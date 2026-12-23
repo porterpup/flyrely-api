@@ -28,6 +28,17 @@ SERVE_RATES = ("2025-09", "2026-08")
 LOOKBACK = 12                      # days; the longest window is 7 days ending the day before the cutoff date
 
 
+DF_COLS = ["Origin", "Dest", "Reporting_Airline", "FlightDate", "dep_hour", "dow", "month", "ym", "cancelled", "delayed",
+           "disrupted", "Distance", "CRSElapsedTime"]
+A_COLS = ["o_id", "d_id", "al_id", "rt_id", "fn_id", "day", "dep_local", "s_dep", "a_dep", "dep_delay", "cancelled", "d15"]
+
+
+def load():
+    """`runup.load`, keeping only what this study uses (the full tables do not fit in 16 GB next to the feature frames)."""
+    df, A = runup.load()
+    return df[DF_COLS].copy(), {k: A[k] for k in A_COLS}
+
+
 def sameday_features(A, C, rows, h) -> dict:
     return {**recent_features(A, C, rows, h), **network_features(A, C, rows, A["s_dep"][rows] - HORIZONS[h])}
 
@@ -39,7 +50,7 @@ def monthly_features(df, A, rows, h) -> pd.DataFrame:
     for m in pd.unique(ym):
         r = rows[ym == m]
         near = np.flatnonzero((A["day"] >= A["day"][r].min() - LOOKBACK) & (A["day"] <= A["day"][r].max()))
-        a = {k: v[near] for k, v in A.items() if k != "airports"}
+        a = {k: v[near] for k, v in A.items()}
         f = sameday_features(a, build_counters(a), np.searchsorted(near, r), h)
         parts.append(pd.DataFrame(f, index=df.index[r]).astype("float32"))
     return pd.concat(parts)
@@ -55,21 +66,20 @@ def fit_period(df, A, periods) -> dict:
     y = {k: df["delayed"].to_numpy()[r][flown[k]] for k, r in rows.items()}
     out = {"rows": rows, "models": {}, "pred": {}}
     for h in ("booking",) + H:
-        X = {}
-        for k in rows:
-            X[k] = book[k]
-            if h != "booking":
-                X[k] = pd.concat([X[k], monthly_features(df, A, rows[k], h)], axis=1)
-        m, iso = bt.fit_calibrated(X["fit"][flown["fit"]], y["fit"], X["cal"][flown["cal"]], y["cal"])
-        out["models"][h] = {"model": m, "calibrator": iso, "features": list(X["fit"].columns)}
+        def X(k):       # one period at a time, to keep memory down
+            return book[k] if h == "booking" else pd.concat([book[k], monthly_features(df, A, rows[k], h)], axis=1)
+        X_cal = X("cal")[flown["cal"]]
+        m, iso = bt.fit_calibrated(X("fit")[flown["fit"]], y["fit"], X_cal, y["cal"])
+        out["models"][h] = {"model": m, "calibrator": iso, "features": list(X_cal.columns)}
+        del X_cal
         if "eval" in rows:
-            out["pred"][h] = iso.predict(m.predict_proba(X["eval"])[:, 1])
+            out["pred"][h] = iso.predict(m.predict_proba(X("eval"))[:, 1])
         print("fitted", h, flush=True)
     return out
 
 
 def main():
-    df, A = runup.load()
+    df, A = load()
     chk = fit_period(df, A, CHECK)
     ev = df.iloc[chk["rows"]["eval"]]
     res = {"protocol": "backtest/PROTOCOL_SAMEDAY.md", "check_periods": CHECK, "serve_periods": SERVE,

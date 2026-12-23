@@ -21,6 +21,7 @@ from linkage.carriers import ICAO_TO_IATA
 
 EPOCH = pd.Timestamp("2026-01-01", tz="UTC")   # keeps minutes well under _common.T
 LOST_MIN = 360
+EARLY_MIN = 180
 DEFAULT_TAXI = 16.0
 MIN_TAXI_N = 30
 TIMES = ("sched_out_utc", "out_utc", "out_recv", "off_utc", "off_recv", "cancelled_recv", "first_seen_recv")
@@ -94,8 +95,9 @@ def departure_minutes(d: pd.DataFrame, taxi: pd.Series, as_of: float = np.inf) -
 
 
 def arrays_as_of(d: pd.DataFrame, as_of: float, taxi: pd.Series) -> dict:
-    """`build_counters` input for the legs known at `as_of` and due out by then. `d` comes from `prepare`."""
-    k = d[(d["sched_out_utc_m"] <= as_of) & (d["first_seen_recv_m"] <= as_of)]
+    """`build_counters` input for the legs known at `as_of`. `d` comes from `prepare`. Legs due out in the next EARLY_MIN
+    are kept because some have already left; those still at the gate count nowhere until their scheduled time."""
+    k = d[(d["sched_out_utc_m"] <= as_of + EARLY_MIN) & (d["first_seen_recv_m"] <= as_of)]
     s = k["sched_out_utc_m"].to_numpy()
     cancelled = k["cancelled"].to_numpy() & (k["cancelled_recv_m"].to_numpy() <= as_of)
     dep = np.where(cancelled, np.nan, departure_minutes(k, taxi, as_of))
