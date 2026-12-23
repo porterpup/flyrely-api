@@ -1,0 +1,318 @@
+{
+  "protocol": "backtest/PROTOCOL_SAMEDAY.md",
+  "check_periods": {
+    "fit": {
+      "rows": [
+        "2025-01",
+        "2025-06"
+      ],
+      "rates": [
+        "2024-01",
+        "2024-12"
+      ]
+    },
+    "cal": {
+      "rows": [
+        "2025-07",
+        "2025-12"
+      ],
+      "rates": [
+        "2024-07",
+        "2025-06"
+      ]
+    },
+    "eval": {
+      "rows": [
+        "2026-01",
+        "2026-08"
+      ],
+      "rates": [
+        "2025-01",
+        "2025-12"
+      ]
+    }
+  },
+  "serve_periods": {
+    "fit": {
+      "rows": [
+        "2025-07",
+        "2026-02"
+      ],
+      "rates": [
+        "2024-07",
+        "2025-06"
+      ]
+    },
+    "cal": {
+      "rows": [
+        "2026-03",
+        "2026-08"
+      ],
+      "rates": [
+        "2025-03",
+        "2026-02"
+      ]
+    }
+  },
+  "serve_rates": [
+    "2025-09",
+    "2026-08"
+  ],
+  "booking": {
+    "auc_delayed": 0.6777,
+    "brier_delayed": 0.16977,
+    "ece": 0.043,
+    "max_decile_gap": 0.0688,
+    "auc_disrupted": 0.6683,
+    "deciles": [
+      {
+        "decile": 1,
+        "n": 510882,
+        "predicted": 0.0608,
+        "observed": 0.0752
+      },
+      {
+        "decile": 2,
+        "n": 510881,
+        "predicted": 0.0908,
+        "observed": 0.1164
+      },
+      {
+        "decile": 3,
+        "n": 510881,
+        "predicted": 0.1178,
+        "observed": 0.1472
+      },
+      {
+        "decile": 4,
+        "n": 510881,
+        "predicted": 0.142,
+        "observed": 0.1765
+      },
+      {
+        "decile": 5,
+        "n": 510881,
+        "predicted": 0.1658,
+        "observed": 0.207
+      },
+      {
+        "decile": 6,
+        "n": 510881,
+        "predicted": 0.1918,
+        "observed": 0.2408
+      },
+      {
+        "decile": 7,
+        "n": 510881,
+        "predicted": 0.2206,
+        "observed": 0.2694
+      },
+      {
+        "decile": 8,
+        "n": 510881,
+        "predicted": 0.2548,
+        "observed": 0.31
+      },
+      {
+        "decile": 9,
+        "n": 510881,
+        "predicted": 0.2975,
+        "observed": 0.361
+      },
+      {
+        "decile": 10,
+        "n": 510881,
+        "predicted": 0.3928,
+        "observed": 0.4616
+      }
+    ],
+    "monthly_auc": {
+      "2026-01": 0.6088,
+      "2026-02": 0.637,
+      "2026-03": 0.6584,
+      "2026-04": 0.6602,
+      "2026-05": 0.6806,
+      "2026-06": 0.7028,
+      "2026-07": 0.6998,
+      "2026-08": 0.7012
+    }
+  },
+  "3h": {
+    "auc_delayed": 0.7451,
+    "brier_delayed": 0.15274,
+    "ece": 0.0052,
+    "max_decile_gap": 0.0126,
+    "auc_disrupted": 0.7513,
+    "deciles": [
+      {
+        "decile": 1,
+        "n": 510882,
+        "predicted": 0.0578,
+        "observed": 0.0563
+      },
+      {
+        "decile": 2,
+        "n": 510881,
+        "predicted": 0.0867,
+        "observed": 0.085
+      },
+      {
+        "decile": 3,
+        "n": 510881,
+        "predicted": 0.1129,
+        "observed": 0.1107
+      },
+      {
+        "decile": 4,
+        "n": 510881,
+        "predicted": 0.1402,
+        "observed": 0.1387
+      },
+      {
+        "decile": 5,
+        "n": 510881,
+        "predicted": 0.1684,
+        "observed": 0.1697
+      },
+      {
+        "decile": 6,
+        "n": 510881,
+        "predicted": 0.204,
+        "observed": 0.2077
+      },
+      {
+        "decile": 7,
+        "n": 510881,
+        "predicted": 0.2467,
+        "observed": 0.2543
+      },
+      {
+        "decile": 8,
+        "n": 510881,
+        "predicted": 0.3076,
+        "observed": 0.3176
+      },
+      {
+        "decile": 9,
+        "n": 510881,
+        "predicted": 0.3997,
+        "observed": 0.4123
+      },
+      {
+        "decile": 10,
+        "n": 510881,
+        "predicted": 0.6034,
+        "observed": 0.6129
+      }
+    ],
+    "monthly_auc": {
+      "2026-01": 0.7337,
+      "2026-02": 0.7185,
+      "2026-03": 0.7454,
+      "2026-04": 0.7247,
+      "2026-05": 0.7379,
+      "2026-06": 0.7569,
+      "2026-07": 0.7464,
+      "2026-08": 0.7531
+    },
+    "brier_minus_booking": {
+      "diff": -0.01703,
+      "ci95": [
+        -0.019103,
+        -0.015079
+      ]
+    },
+    "continue": true
+  },
+  "1h": {
+    "auc_delayed": 0.7576,
+    "brier_delayed": 0.14889,
+    "ece": 0.0017,
+    "max_decile_gap": 0.0042,
+    "auc_disrupted": 0.7648,
+    "deciles": [
+      {
+        "decile": 1,
+        "n": 510882,
+        "predicted": 0.0545,
+        "observed": 0.053
+      },
+      {
+        "decile": 2,
+        "n": 510881,
+        "predicted": 0.0823,
+        "observed": 0.0804
+      },
+      {
+        "decile": 3,
+        "n": 510881,
+        "predicted": 0.1081,
+        "observed": 0.1046
+      },
+      {
+        "decile": 4,
+        "n": 510881,
+        "predicted": 0.1345,
+        "observed": 0.1326
+      },
+      {
+        "decile": 5,
+        "n": 510881,
+        "predicted": 0.1642,
+        "observed": 0.1625
+      },
+      {
+        "decile": 6,
+        "n": 510881,
+        "predicted": 0.201,
+        "observed": 0.2006
+      },
+      {
+        "decile": 7,
+        "n": 510881,
+        "predicted": 0.2497,
+        "observed": 0.2488
+      },
+      {
+        "decile": 8,
+        "n": 510881,
+        "predicted": 0.3154,
+        "observed": 0.3157
+      },
+      {
+        "decile": 9,
+        "n": 510881,
+        "predicted": 0.4158,
+        "observed": 0.42
+      },
+      {
+        "decile": 10,
+        "n": 510881,
+        "predicted": 0.6456,
+        "observed": 0.6468
+      }
+    ],
+    "monthly_auc": {
+      "2026-01": 0.7449,
+      "2026-02": 0.733,
+      "2026-03": 0.7566,
+      "2026-04": 0.7375,
+      "2026-05": 0.7516,
+      "2026-06": 0.7698,
+      "2026-07": 0.7593,
+      "2026-08": 0.7669
+    },
+    "brier_minus_booking": {
+      "diff": -0.020876,
+      "ci95": [
+        -0.022985,
+        -0.018773
+      ]
+    },
+    "continue": true
+  },
+  "artefact": {
+    "path": "models/sameday_v1.joblib",
+    "sha256": "ba228b175826d187fa722b5fca7a1603b22720676bdb71aa15345977c683ddee"
+  }
+}
