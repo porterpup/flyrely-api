@@ -104,8 +104,8 @@ def test_ntfy_failure_ignored(monkeypatch):
     r = client.post("/feedback", json={"message": "hello " * 40}, headers=GOOD)
     assert r.status_code == 201
     assert calls[0][0] == "https://ntfy.sh/t-opic"
-    assert calls[0][1]["content"].decode().startswith("New feedback from friend@example.com: hello")
-    assert len(calls[0][1]["content"].decode()) < 160
+    sent = str(calls[0])                       # ntfy.sh is a third party: no email, no message text
+    assert "friend@example.com" not in sent and "hello" not in sent
 
 
 def test_ntfy_skipped_without_topic(monkeypatch):

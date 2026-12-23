@@ -107,13 +107,13 @@ def _rate_limited(conn: sqlite3.Connection, email: str, now: datetime) -> bool:
     return n >= RATE_LIMIT
 
 
-def _notify(email: str, message: str) -> None:
+def _notify() -> None:
+    """Says only that feedback arrived. ntfy.sh is a third party, so no email or message text goes there."""
     topic = os.getenv("FLYRELY_NTFY_TOPIC", "").strip()
     if not topic:
         return
-    snippet = " ".join(message.split())[:100]
     try:
-        httpx.post(f"https://ntfy.sh/{topic}", content=f"New feedback from {email}: {snippet}".encode(),
+        httpx.post(f"https://ntfy.sh/{topic}", content=b"New feedback. Read it at /account/feedback.",
                    headers={"Title": "FlyRely feedback"}, timeout=5.0)
     except Exception as e:  # never let a push failure surface
         logger.warning("ntfy notification failed: %s: %s", type(e).__name__, e)
@@ -137,7 +137,7 @@ async def post_feedback(body: FeedbackIn, background: BackgroundTasks, email: st
                 "INSERT INTO feedback (ts_utc, email, category, message, context_json) VALUES (?, ?, ?, ?, ?)",
                 (now.isoformat(), email, body.category, message, ctx_json))
         fid = cur.lastrowid
-    background.add_task(_notify, email, message)
+    background.add_task(_notify)
     return {"id": fid, "status": "received"}
 
 
