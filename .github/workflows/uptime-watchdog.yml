@@ -47,6 +47,14 @@ jobs:
               fails="$fails $name"
             fi
           done
+          # Sign-in database (Supabase pauses free projects after a quiet week). A 404 means the Mac runs an API
+          # version from before this check, so it is not counted as down.
+          db=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "${API_URL%/health}/health/database" || true)
+          case "$db" in
+            200|404) ;;
+            503) fails="$fails sign-in-database" ;;
+            *) echo "database check inconclusive: $db" ;;
+          esac
           echo "fails=${fails# }" >> "$GITHUB_OUTPUT"
           [ -z "$fails" ] || echo "Down:$fails"
       - name: Notify on change
@@ -60,7 +68,7 @@ jobs:
           echo "previous: $prev, down now: '${FAILS}'"
           if [ -n "$FAILS" ] && [ "$prev" != "failure" ]; then
             curl -fsS --max-time 15 -H "Title: FlyRely is DOWN" -H "Priority: high" -H "Tags: rotating_light" \
-              -d "Public check failed from GitHub Actions: ${FAILS}. The Mac may be off, locked at the FileVault screen, or Tailscale Funnel is down." \
+              -d "Public check failed from GitHub Actions: ${FAILS}. The Mac may be off, locked at the FileVault screen, or Tailscale Funnel is down. If only sign-in-database is listed, resume the project in Supabase." \
               "https://ntfy.sh/$NTFY_TOPIC" > /dev/null
           elif [ -z "$FAILS" ] && [ "$prev" = "failure" ]; then
             curl -fsS --max-time 15 -H "Title: FlyRely recovered" -H "Tags: white_check_mark" \

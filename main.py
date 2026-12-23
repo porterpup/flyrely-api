@@ -50,6 +50,7 @@ import prediction_log
 import aviation_weather
 from arrival_service import ArrivalService, arrival_block
 from flyrely_dist.providers import LegSpec
+import database_health
 from admin_auth import require_admin
 from flyrely_features import stations  # read-only: ICAO ids for METAR/TAF lookups
 
@@ -775,6 +776,14 @@ async def health_check():
         "model_version": MODEL_VERSION,
         "timestamp": datetime.now().isoformat(),
     }
+
+
+@app.get("/health/database")
+async def database_health_check():
+    """503 when the account database is paused or unreachable. Separate from /health: predictions work without it."""
+    if not await database_health.check():
+        raise HTTPException(status_code=503, detail="Account database is not answering")
+    return {"database": "up"}
 
 
 @app.get("/usage")
